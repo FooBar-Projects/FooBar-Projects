@@ -545,12 +545,6 @@ func (h *HandlerContext) tokenHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, newSessionTokenCookie)
 
-	// TODO remove
-	for _, cookie := range r.Cookies() {
-		fmt.Printf("/token Got cookie: %s=%s; Path=%s; Domain=%s; Raw=%s\n", cookie.Name, cookie.Value, cookie.Path, cookie.Domain, cookie.Raw)
-	}
-	fmt.Printf("Setting session token: %s\n", loginSession.SessionToken)
-
 	// Notify client to delete authorizing_session_token cookie
 	deleteAuthorizingSessionTokenCookie := &http.Cookie{
 		Name: "authorizing_session_token",
@@ -739,13 +733,6 @@ func (h *HandlerContext) accessTokenHandler(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
-
-	// TODO remove
-	for _, cookie := range r.Cookies() {
-		fmt.Printf("/access-token Got cookie: %s=%s; Path=%s; Domain=%s; Raw=%s\n", cookie.Name, cookie.Value, cookie.Path, cookie.Domain, cookie.Raw)
-	}
-	fmt.Printf("/access-token Got session token: %s\n", loginSessionTokenCookie.Value)
-	fmt.Printf("/access-token Got raw session token: %s\n", loginSessionTokenCookie.Raw)
 
 	// Look up session
 	sessionPtr := h.loginSessionData.GetSession(loginSessionTokenCookie.Value)
@@ -1248,6 +1235,11 @@ func main() {
 		)
 	}
 
+	// TODO If sslCertPath or sslKeyPath is not set or is empty,
+	// check if FOOBAR_PROJECTS_AUTH_SSL_ENABLE exists and is set to
+	// false. In that case, rather than exiting with an error,
+	// simply disable TLS and log a warning (useful for testing on localhost
+	// without TLS).
 	if sslCertPath == "" {
 		log.Fatal("FOOBAR_PROJECTS_AUTH_SSL_CERT_PATH is not set or is empty")
 	}
