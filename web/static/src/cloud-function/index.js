@@ -210,7 +210,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     
     // Get access token
-    const getAccessTokenResults = await util.getAccessToken(); // TODO error handling in here (e.g., exceptions)
+    const getAccessTokenResults = await util.getAccessToken();
     let accessToken;
     let accessTokenOctokit;
     if (getAccessTokenResults.status == 'success') {
@@ -241,7 +241,18 @@ document.addEventListener('DOMContentLoaded', async () => {
     assignmentAcceptTitle.textContent = `Accepting assignment "${assignmentName}"`;
     
     // Get cloud function endpoint for organization
-    const cloudFunctionEndpoint = await cloudFunctionUtil.getOrganizationCloudFunctionEndpoint(organizationName, accessTokenOctokit) // TODO error handling in here (e.g., exceptions)
+    let cloudFunctionEndpoint = null;
+    try {
+        cloudFunctionEndpoint = await cloudFunctionUtil.getOrganizationCloudFunctionEndpoint(organizationName, accessTokenOctokit) // TODO error handling in here (e.g., exceptions)
+    } catch (error) {}
+
+    if (!cloudFunctionEndpoint) {
+        // Exception occured (e.g., 404), or
+        // getOrganizationCloudFunctionEndpoint returned null (e.g.,
+        // misconfigured classroom organization)
+        showError(`Error: Failed to get classroom configuration. Perhaps "${organizationName}" is not a FooBar Projects classroom organization.`);
+        return;
+    }
 
     // Dispatch backend workflow to accept assignment.
     const acceptResults = await acceptAssignment(

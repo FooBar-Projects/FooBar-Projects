@@ -28,6 +28,7 @@ import (
 	cp "github.com/otiai10/copy"
 )
 
+const maxRemoteGitOperationAttempts = 2
 
 type NoBody struct {}
 
@@ -252,6 +253,7 @@ type Context struct {
 	StudentPlatformGitHostname string
 	AssignmentCreationUsername string
 	AllowInsecureCORS bool
+	HTTPClient *http.Client
 }
 
 func (c *Context) AssignmentCreationAppIAT() (*string, error) {
@@ -420,20 +422,27 @@ func acceptAssignment(
 	}
 	
 	// Clone classrooms repo into workdir/classrooms-repo
-	cloneResult, err := git.PlainClone(
-		filepath.Join(workdir, "classrooms-repo"),
-		&git.CloneOptions{
-			URL: fmt.Sprintf("https://%s", ctx.ClassroomsRepository),
-			Depth: 1,
-			Progress: os.Stdout,
-			ClientOptions: []gitClient.Option{
-				gitClient.WithHTTPAuth(&gitHttp.BasicAuth{
-					Username: ctx.ClassroomsUsername,
-					Password: *classroomsAppIAT,
-				}),
+	var cloneResult *git.Repository
+	for _ = range maxRemoteGitOperationAttempts {
+		cloneResult, err = git.PlainClone(
+			filepath.Join(workdir, "classrooms-repo"),
+			&git.CloneOptions{
+				URL: fmt.Sprintf("https://%s", ctx.ClassroomsRepository),
+				Depth: 1,
+				Progress: os.Stdout,
+				ClientOptions: []gitClient.Option{
+					gitClient.WithHTTPClient(ctx.HTTPClient),
+					gitClient.WithHTTPAuth(&gitHttp.BasicAuth{
+						Username: ctx.ClassroomsUsername,
+						Password: *classroomsAppIAT,
+					}),
+				},
 			},
-		},
-	)
+		)
+		if err == nil {
+			break
+		}
+	}
 	if err != nil {
 		log.Println(err)
 		http.Error(*w, "Failed to clone classrooms repository", http.StatusInternalServerError)
@@ -1157,15 +1166,21 @@ func acceptAssignment(
 			return
 		}
 
-		err = repo.Push(&git.PushOptions{
-			RemoteName: "origin",
-			ClientOptions: []gitClient.Option{
-				gitClient.WithHTTPAuth(&gitHttp.BasicAuth{
-					Username: ctx.AssignmentCreationUsername,
-					Password: *assignmentCreationAppIAT,
-				}),
-			},
-		})
+		for _ = range maxRemoteGitOperationAttempts {
+			err = repo.Push(&git.PushOptions{
+				RemoteName: "origin",
+				ClientOptions: []gitClient.Option{
+					gitClient.WithHTTPClient(ctx.HTTPClient),
+					gitClient.WithHTTPAuth(&gitHttp.BasicAuth{
+						Username: ctx.AssignmentCreationUsername,
+						Password: *assignmentCreationAppIAT,
+					}),
+				},
+			})
+			if err == nil || strings.HasPrefix(err.Error(), "non-fast-forward update") {
+				break
+			}
+		}
 
 		if err != nil {
 			if strings.HasPrefix(err.Error(), "non-fast-forward update") {
@@ -1416,6 +1431,16 @@ func CreateContext() Context {
 		allowInsecureCORS = true
 	}
 
+	// Create custom client + transport with TLS timeout of 30s instead of
+	// 10s (GitHub's servers can be slow to complete the TLS handshake
+	// sometimes)
+	customTransport := http.DefaultTransport.(*http.Transport).Clone()
+	customTransport.TLSHandshakeTimeout = 30 * time.Second
+
+	customClient := &http.Client{
+		Transport: customTransport,
+	}
+
 	return Context {
 		AssignmentCreationAppId: os.Getenv("ASSIGNMENT_CREATION_APP_ID"),
 		AssignmentCreationAppInstallationId:
@@ -1434,6 +1459,7 @@ func CreateContext() Context {
 		StudentPlatformGitHostname: studentPlatformGitHostname,
 		iatProvider: &globalIATProvider,
 		AllowInsecureCORS: allowInsecureCORS,
+		HTTPClient: customClient,
 	}
 }
 
