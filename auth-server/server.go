@@ -346,6 +346,7 @@ type HandlerContext struct {
 	githubClientSecret string
 	githubOAuthRedirectURI string
 	webFrontendRootDomain string
+	sslEnabled bool
 	authorizingSessionData SessionData[*AuthorizingSession]
 	loginSessionData SessionData[*LoginSession]
 	sharedJWT SharedJWT
@@ -356,7 +357,8 @@ func NewHandlerContext(
 		githubClientSecret string,
 		githubClientPrivateKey *rsa.PrivateKey,
 		githubOAuthRedirectURI string,
-		webFrontendRootDomain string) HandlerContext {
+		webFrontendRootDomain string,
+		sslEnabled bool) HandlerContext {
 	_, webFrontendRootDomainWithoutProtocol, found := strings.Cut(webFrontendRootDomain, "://")
 	if !found {
 		webFrontendRootDomainWithoutProtocol = webFrontendRootDomain
@@ -364,6 +366,10 @@ func NewHandlerContext(
 	_, webFrontendRootDomainWithoutWWW, found := strings.Cut(webFrontendRootDomainWithoutProtocol, "www.")
 	if !found {
 		webFrontendRootDomainWithoutWWW = webFrontendRootDomainWithoutProtocol
+	}
+	webFrontendRootDomainWithoutPort, _, found := strings.Cut(webFrontendRootDomainWithoutWWW, ":")
+	if !found {
+		webFrontendRootDomainWithoutPort = webFrontendRootDomainWithoutWWW
 	}
 	
 	return HandlerContext{
@@ -373,7 +379,8 @@ func NewHandlerContext(
 		githubClientId: githubClientId,
 		githubClientSecret: githubClientSecret,
 		githubOAuthRedirectURI: githubOAuthRedirectURI,
-		webFrontendRootDomain: webFrontendRootDomainWithoutWWW,
+		webFrontendRootDomain: webFrontendRootDomainWithoutPort,
+		sslEnabled: sslEnabled,
 		authorizingSessionData: *NewSessionData[*AuthorizingSession](),
 		loginSessionData: *NewSessionData[*LoginSession](),
 		sharedJWT: SharedJWT{
@@ -541,7 +548,7 @@ func (h *HandlerContext) tokenHandler(w http.ResponseWriter, r *http.Request) {
 		MaxAge: int(loginSession.GetExpiration().Sub(time.Now()).Seconds()),
 		SameSite: http.SameSiteLaxMode,
 		HttpOnly: true,
-		Secure: true,
+		Secure: h.sslEnabled,
 	}
 	http.SetCookie(w, newSessionTokenCookie)
 
@@ -555,7 +562,7 @@ func (h *HandlerContext) tokenHandler(w http.ResponseWriter, r *http.Request) {
 		Expires: time.Unix(0, 0),
 		SameSite: http.SameSiteLaxMode,
 		HttpOnly: true,
-		Secure: true,
+		Secure: h.sslEnabled,
 	}
 	http.SetCookie(w, deleteAuthorizingSessionTokenCookie)
 
@@ -571,16 +578,28 @@ type StartSessionResponseBody struct {
 }
 
 func (h *HandlerContext) cors(w http.ResponseWriter, r *http.Request, methods string, headers string, allowCredentials bool) {
+	var protocol string
+	if h.sslEnabled {
+		// Only allow CORS on https if ssl is enabled
+		protocol = "https://"
+	} else {
+		protocol = "http://"
+	}
+
 	origin := r.Header.Get("Origin")
-	_, afterProtocol, found := strings.Cut(origin, "https://")
+	_, afterProtocol, found := strings.Cut(origin, protocol)
 	if !found {
-		return // Only allow CORS on https
+		return
 	}
 	_, withoutWWW, found := strings.Cut(afterProtocol, "www.")
 	if !found {
 		withoutWWW = afterProtocol
 	}
-	if withoutWWW != h.webFrontendRootDomain {
+	withoutPort, _, found := strings.Cut(withoutWWW, ":")
+	if !found {
+		withoutPort = withoutWWW
+	}
+	if withoutPort != h.webFrontendRootDomain {
 		return // Origin is not web frontend. Do not set CORS headers.
 	}
 	
@@ -682,7 +701,7 @@ func (h *HandlerContext) startSessionHandler(w http.ResponseWriter, r *http.Requ
 		MaxAge: int(session.GetExpiration().Sub(time.Now()).Seconds()),
 		SameSite: http.SameSiteLaxMode,
 		HttpOnly: true,
-		Secure: true,
+		Secure: h.sslEnabled,
 	}
 	http.SetCookie(w, newAuthorizingSessionTokenCookie)
 
@@ -858,7 +877,7 @@ func (h *HandlerContext) logoutHandler(w http.ResponseWriter, r *http.Request) {
 			Expires: time.Unix(0, 0),
 			SameSite: http.SameSiteLaxMode,
 			HttpOnly: true,
-			Secure: true,
+			Secure: h.sslEnabled,
 		}
 		http.SetCookie(w, deleteSessionTokenCookie)
 		// Delete sever-side session if it exists.
@@ -1188,6 +1207,7 @@ func main() {
 	portString := os.Getenv("FOOBAR_PROJECTS_AUTH_SERVER_PORT")
 	sslCertPath := os.Getenv("FOOBAR_PROJECTS_AUTH_SSL_CERT_PATH")
 	sslKeyPath := os.Getenv("FOOBAR_PROJECTS_AUTH_SSL_KEY_PATH")
+	disableSSLString := os.Getenv("FOOBAR_PROJECTS_AUTH_DISABLE_SSL")
 	sslCertUpdateIntervalMinutesString := os.Getenv("FOOBAR_PROJECTS_AUTH_SSL_CERT_UPDATE_INTERVAL_MINUTES")
 
 	if githubAuthClientId == "" {
@@ -1235,34 +1255,57 @@ func main() {
 		)
 	}
 
-	// TODO If sslCertPath or sslKeyPath is not set or is empty,
-	// check if FOOBAR_PROJECTS_AUTH_SSL_ENABLE exists and is set to
-	// false. In that case, rather than exiting with an error,
+	// If sslCertPath or sslKeyPath is not set or is empty,
+	// check if FOOBAR_PROJECTS_AUTH_DISABLE_SSL exists and is set to
+	// true. In that case, rather than exiting with an error,
 	// simply disable TLS and log a warning (useful for testing on localhost
 	// without TLS).
-	if sslCertPath == "" {
+	sslEnabled := true
+	if disableSSLString == "true" {
+		sslEnabled = false
+	} else if sslCertPath == "" {
+		// SSL is enabled, but certificate path is not known
 		log.Fatal("FOOBAR_PROJECTS_AUTH_SSL_CERT_PATH is not set or is empty")
-	}
-
-	if sslKeyPath == "" {
+	} else if sslKeyPath == "" {
+		// SSL is enabled, but key path is not known
 		log.Fatal("FOOBAR_PROJECTS_AUTH_SSL_KEY_PATH is not set or is empty")
 	}
 
-	if sslCertUpdateIntervalMinutesString == "" {
-		sslCertUpdateIntervalMinutesString = "1440"
-		log.Println("FOOBAR_PROJECTS_AUTH_SSL_CERT_UPDATE_INTERVAL_MINUTES " + 
-			"is not set or is empty. Defaulting to 1440.")
-	}
-	sslCertUpdateIntervalMinutes, err :=
-		strconv.Atoi(sslCertUpdateIntervalMinutesString)
-	if err != nil {
-		log.Fatal(
-			fmt.Sprintf(
-				"FOOBAR_PROJECTS_AUTH_SSL_CERT_UPDATE_INTERVAL_MINUTES " +
-					"has non-integer value %s",
-				sslCertUpdateIntervalMinutes,
-			),
+	// Configure SSL if enabled
+	var tlsConfig *tls.Config
+	if sslEnabled {
+		if sslCertUpdateIntervalMinutesString == "" {
+			sslCertUpdateIntervalMinutesString = "1440"
+			log.Println("FOOBAR_PROJECTS_AUTH_SSL_CERT_UPDATE_INTERVAL_MINUTES " + 
+				"is not set or is empty. Defaulting to 1440.")
+		}
+		sslCertUpdateIntervalMinutes, err :=
+			strconv.Atoi(sslCertUpdateIntervalMinutesString)
+		if err != nil {
+			log.Fatal(
+				fmt.Sprintf(
+					"FOOBAR_PROJECTS_AUTH_SSL_CERT_UPDATE_INTERVAL_MINUTES " +
+						"has non-integer value %s",
+					sslCertUpdateIntervalMinutesString,
+				),
+			)
+		}
+		
+		sslCert, err := NewDynamicSSLCertificate(sslCertPath, sslKeyPath)
+		if err != nil {
+			log.Fatal("Failed to load SSL certificate at startup")
+		}
+
+		go updateDynamicSSLCertificateLoop(
+			sslCert,
+			sslCertPath,
+			sslKeyPath,
+			time.Duration(sslCertUpdateIntervalMinutes) * time.Minute,
 		)
+		
+		tlsConfig = &tls.Config{
+			GetCertificate: sslCert.Get,
+		}
 	}
 
 	mux := http.NewServeMux()
@@ -1273,6 +1316,7 @@ func main() {
 		jwtSignKey,
 		githubOAuthRedirectURI,
 		webFrontendRootDomain,
+		sslEnabled,
 	)
 	go handlerContext.PurgeExpiredSessionsLoop()
 
@@ -1284,31 +1328,23 @@ func main() {
 	mux.HandleFunc("POST /logout", handlerContext.logoutHandler)
 	mux.HandleFunc("GET /verify-installation", handlerContext.verifyInstallationHandler)
 
-	sslCert, err := NewDynamicSSLCertificate(sslCertPath, sslKeyPath)
-	if err != nil {
-		log.Fatal("Failed to load SSL certificate at startup")
-	}
-
-	go updateDynamicSSLCertificateLoop(
-		sslCert,
-		sslCertPath,
-		sslKeyPath,
-		time.Duration(sslCertUpdateIntervalMinutes) * time.Minute,
-	)
-
 	server := &http.Server{
 		Addr: fmt.Sprintf(":%d", port),
 		Handler: mux,
 		ReadTimeout: 10 * time.Second,
 		WriteTimeout: 10 * time.Second,
 		IdleTimeout: 15 * time.Second,
-		TLSConfig: &tls.Config{
-			GetCertificate: sslCert.Get,
-		},
+		TLSConfig: tlsConfig,
 	}
 
 	fmt.Printf("Server starting on port %d\n", port)
-	if err := server.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
-		log.Fatalf("Server failed to start: %v", err)
+	if sslEnabled {
+		if err := server.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("Server failed to start: %v", err)
+		}
+	} else {
+		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("Server failed to start: %v", err)
+		}
 	}
 }

@@ -5,6 +5,16 @@ import siteConfig from '@/config/conf.yaml'
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+export function getAuthServerURL() {
+    if (siteConfig.authServerExternalHostname.includes('://')) {
+        // Protocol is included (e.g., http instead of https).
+        return siteConfig.authServerExternalHostname;
+    } else {
+        // Protocol not included. Use https
+        return `https://${siteConfig.authServerExternalHostname}`;
+    }
+}
+
 export function setCookie(name, value, path, maxAgeSeconds, sameSite, allowInsecure) {
     if (!path) {
         path = '/';
@@ -496,8 +506,9 @@ export async function dispatchWorkflowViaIssue(organizationName, workflowEventNa
 
 export async function getAccessToken() {
     // Request access token using HTTP-only session token cookie
+    const authServerURL = getAuthServerURL();
     const getAccessTokenResponse = await fetch(
-        `https://${siteConfig.authServerExternalHostname}/access-token`,
+        `${authServerURL}/access-token`,
         {
             method: 'POST',
             credentials: 'include'

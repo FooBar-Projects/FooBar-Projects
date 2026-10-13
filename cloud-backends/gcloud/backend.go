@@ -251,6 +251,7 @@ type Context struct {
 	ClassroomsUsername string
 	StudentPlatformGitHostname string
 	AssignmentCreationUsername string
+	AllowInsecureCORS bool
 }
 
 func (c *Context) AssignmentCreationAppIAT() (*string, error) {
@@ -1409,6 +1410,12 @@ func CreateContext() Context {
 		studentPlatformGitHostname = "github.com"
 	}
 
+	allowInsecureCORS := false
+	allowInsecureCORSStr, exists := os.LookupEnv("ALLOW_INSECURE_CORS")
+	if exists && allowInsecureCORSStr == "true" {
+		allowInsecureCORS = true
+	}
+
 	return Context {
 		AssignmentCreationAppId: os.Getenv("ASSIGNMENT_CREATION_APP_ID"),
 		AssignmentCreationAppInstallationId:
@@ -1426,6 +1433,7 @@ func CreateContext() Context {
 		AssignmentCreationUsername: assignmentCreationUsername,
 		StudentPlatformGitHostname: studentPlatformGitHostname,
 		iatProvider: &globalIATProvider,
+		AllowInsecureCORS: allowInsecureCORS,
 	}
 }
 
@@ -1448,7 +1456,7 @@ func randomDirname(length int) (*string, error) {
 func CORS(w http.ResponseWriter, r *http.Request, methods string, headers string) {
 	origin := r.Header.Get("Origin")
 	_, _, found := strings.Cut(origin, "https://")
-	if !found {
+	if !found && !ctx.AllowInsecureCORS {
 		return // Only allow CORS on https
 	}
 	

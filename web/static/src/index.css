@@ -1,6 +1,7 @@
 @import url('~@/css/title.css');
 @import url('~@/css/progress.css');
 @import url('~@/css/error.css');
+@import url('~@/css/link-button.css');
 
 #viewport-container {
 	width: 100%;

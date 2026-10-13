@@ -7,6 +7,7 @@ import siteConfig from '@/config/conf.yaml'
 function resetProgress() {
     const redirectingContentContainer = document.getElementById('redirecting-content-container');
     const loadingContentContainer = document.getElementById('loading-content-container');
+    const goToRepoButtonContentContainer = document.getElementById('go-to-repo-button-content-container');
     const progressBar = document.getElementById('loading-progress-bar');
     const loadingStatusTextContainer = document.getElementById('loading-status-text-container');
 
@@ -25,6 +26,7 @@ function resetProgress() {
         .add('status-text-visible');
 
     redirectingContentContainer.style.display = 'none';
+    goToRepoButtonContentContainer.style.display = 'none';
     loadingContentContainer.style.display = 'block';
 }
 
@@ -44,14 +46,31 @@ function stepProgress() {
     }
 }
 
+function showGoToRepoButton(repoURL) {
+    const redirectingContentContainer = document.getElementById('redirecting-content-container');
+    const loadingContentContainer = document.getElementById('loading-content-container');
+    const goToRepoButtonContentContainer = document.getElementById('go-to-repo-button-content-container');
+    const goToRepoButton = document.getElementById('go-to-repo-button');
+
+    goToRepoButton.href = repoURL;
+
+    redirectingContentContainer.style.display = 'none';
+    loadingContentContainer.style.display = 'none';
+    goToRepoButtonContentContainer.style.display = 'block';
+}
+
 function showError(message) {
+    const redirectingContentContainer = document.getElementById('redirecting-content-container');
     const loadingContentContainer = document.getElementById('loading-content-container');
     const errorContentContainer = document.getElementById('error-content-container');
+    const goToRepoButtonContentContainer = document.getElementById('go-to-repo-button-content-container');
     const errorStatusText = document.getElementById('error-status-text');
     
     errorStatusText.textContent = `Error: ${message}`;
     
+    redirectingContentContainer.style.display = 'none';
     loadingContentContainer.style.display = 'none';
+    goToRepoButtonContentContainer.style.display = 'none';
     errorContentContainer.style.display = 'block';
 }
 
@@ -72,8 +91,9 @@ async function authenticate() {
     const body = {
         'deep_link_redirect': window.location.href
     };
+    const authServerURL = util.getAuthServerURL();
     const startSessionResponse = await fetch(
-        `https://${siteConfig.authServerExternalHostname}/start-session`,
+        `${authServerURL}/start-session`,
         {
             method: 'POST',
             headers: {
@@ -304,6 +324,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         window.repositoryAccessToken = responseData.repositoryAccessToken;
         window.repositoryRemoteURL = responseData.repositoryRemoteURL;
         console.log(`repositoryAccessToken: retrieved`);
+        
+        if (Object.hasOwn(responseData, 'repositoryURL')) {
+            showGoToRepoButton(responseData.repositoryURL);
+        }
     } else if (Object.hasOwn(responseData, 'repositoryURL')) {
         window.location.replace(responseData.repositoryURL);
     }

@@ -7,19 +7,38 @@ import siteConfig from '@/config/conf.yaml'
 function resetProgress() {
     const redirectingContentContainer = document.getElementById('redirecting-content-container');
     const loadingContentContainer = document.getElementById('loading-content-container');
+    const goToRepoButtonContentContainer = document.getElementById('go-to-repo-button-content-container');
 
     redirectingContentContainer.style.display = 'none';
+    goToRepoButtonContentContainer.style.display = 'none';
     loadingContentContainer.style.display = 'block';
 }
 
+function showGoToRepoButton(repoURL) {
+    const redirectingContentContainer = document.getElementById('redirecting-content-container');
+    const loadingContentContainer = document.getElementById('loading-content-container');
+    const goToRepoButtonContentContainer = document.getElementById('go-to-repo-button-content-container');
+    const goToRepoButton = document.getElementById('go-to-repo-button');
+
+    goToRepoButton.href = repoURL;
+
+    redirectingContentContainer.style.display = 'none';
+    loadingContentContainer.style.display = 'none';
+    goToRepoButtonContentContainer.style.display = 'block';
+}
+
 function showError(message) {
+    const redirectingContentContainer = document.getElementById('redirecting-content-container');
     const loadingContentContainer = document.getElementById('loading-content-container');
     const errorContentContainer = document.getElementById('error-content-container');
+    const goToRepoButtonContentContainer = document.getElementById('go-to-repo-button-content-container');
     const errorStatusText = document.getElementById('error-status-text');
     
     errorStatusText.textContent = `Error: ${message}`;
     
+    redirectingContentContainer.style.display = 'none';
     loadingContentContainer.style.display = 'none';
+    goToRepoButtonContentContainer.style.display = 'none';
     errorContentContainer.style.display = 'block';
 }
 
@@ -32,8 +51,9 @@ async function authenticate() {
     const body = {
         'deep_link_redirect': window.location.href
     };
+    const authServerURL = util.getAuthServerURL();
     const startSessionResponse = await fetch(
-        `https://${siteConfig.authServerExternalHostname}/start-session`,
+        `${authServerURL}/start-session`,
         {
             method: 'POST',
             headers: {
@@ -190,7 +210,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     
     // Get access token
-    const getAccessTokenResults = await util.getAccessToken();
+    const getAccessTokenResults = await util.getAccessToken(); // TODO error handling in here (e.g., exceptions)
     let accessToken;
     let accessTokenOctokit;
     if (getAccessTokenResults.status == 'success') {
@@ -221,7 +241,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     assignmentAcceptTitle.textContent = `Accepting assignment "${assignmentName}"`;
     
     // Get cloud function endpoint for organization
-    const cloudFunctionEndpoint = await cloudFunctionUtil.getOrganizationCloudFunctionEndpoint(organizationName, accessTokenOctokit)
+    const cloudFunctionEndpoint = await cloudFunctionUtil.getOrganizationCloudFunctionEndpoint(organizationName, accessTokenOctokit) // TODO error handling in here (e.g., exceptions)
 
     // Dispatch backend workflow to accept assignment.
     const acceptResults = await acceptAssignment(
@@ -245,6 +265,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         window.repositoryAccessToken = acceptResults.response.repositoryAccessToken;
         window.repositoryRemoteURL = acceptResults.response.repositoryRemoteURL;
         console.log(`repositoryAccessToken: retrieved`);
+        if (Object.hasOwn(acceptResults.response, 'repositoryURL')) {
+            showGoToRepoButton(acceptResults.response.repositoryURL);
+        }
     } else if (Object.hasOwn(acceptResults.response, 'repositoryURL')) {
         window.location.replace(acceptResults.response.repositoryURL);
     }
