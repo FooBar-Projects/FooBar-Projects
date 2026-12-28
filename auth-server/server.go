@@ -412,6 +412,21 @@ type AuthServerAccessTokenResponse struct {
 	RefreshTokenExpiresIn int `json:"refresh_token_expires_in"`
 }
 
+func tokenErrorPage(w *http.ResponseWriter, status int, message string) {
+	format := `<!DOCTYPE html>
+<html lang="en">
+  <head><meta charset="UTF-8"><title>Error</title></head>
+  <body>
+  <p>Error: %s</p>
+  </body>
+</html>`
+
+	html := fmt.Sprintf(format, message)
+	(*w).Header().Set("Content-Type", "text/html")
+	(*w).WriteHeader(status)
+	(*w).Write([]byte(html))
+}
+
 // /token endpoint. Exchanges auth code for auth tokens using client secret.
 // Stores tokens in server-side session. Browser can then later send GET
 // to /access-token to request the access token (existing or new if existing is
@@ -424,7 +439,7 @@ func (h *HandlerContext) tokenHandler(w http.ResponseWriter, r *http.Request) {
 	stateQueryParamValue := r.URL.Query().Get("state")
 	if authCodeQueryParamValue == "" || stateQueryParamValue == "" {
 		fmt.Println("/token request missing either code or state query parameter")
-		w.WriteHeader(http.StatusUnprocessableEntity)
+		tokenErrorPage(&w, http.StatusUnprocessableEntity, "Missing either code or state query parameter. Please close this tab and try again.")
 		return
 	}
 
@@ -433,11 +448,11 @@ func (h *HandlerContext) tokenHandler(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, http.ErrNoCookie) {
 			fmt.Println("/token request is missing authorizing_session_token cookie")
-			w.WriteHeader(http.StatusUnauthorized)
+			tokenErrorPage(&w, http.StatusUnauthorized, "Missing session cookie. Please ensure cookies are enabled in your browser, then close this tab and try again.")
 			return
 		} else {
 			fmt.Println("Internal error: /token handler failed to retrieve authorizing_session_token cookie")
-			w.WriteHeader(http.StatusInternalServerError)
+			tokenErrorPage(&w, http.StatusInternalServerError, "Internal server failure. Please close this tab and try again later.")
 			return
 		}
 	}
@@ -446,7 +461,20 @@ func (h *HandlerContext) tokenHandler(w http.ResponseWriter, r *http.Request) {
 	sessionPtr := h.authorizingSessionData.GetSession(authorizingSessionTokenCookie.Value)
 	if sessionPtr == nil {
 		fmt.Println("/token request given invalid or expired session token")
-		w.WriteHeader(http.StatusUnauthorized)
+		// Notify client to delete invalid authorizing_session_token cookie
+		deleteAuthorizingSessionTokenCookie := &http.Cookie{
+			Name: "authorizing_session_token",
+			Value: "",
+			Path: "/",
+			Domain: h.webFrontendRootDomain,
+			MaxAge: -1,
+			Expires: time.Unix(0, 0),
+			SameSite: http.SameSiteLaxMode,
+			HttpOnly: true,
+			Secure: h.sslEnabled,
+		}
+		http.SetCookie(w, deleteAuthorizingSessionTokenCookie)
+		tokenErrorPage(&w, http.StatusUnauthorized, "Invalid or expired session cookie. Please close this tab and try again.")
 		return
 	}
 	session := *sessionPtr
@@ -493,7 +521,7 @@ func (h *HandlerContext) tokenHandler(w http.ResponseWriter, r *http.Request) {
 
 	if err != nil {
 		fmt.Printf("Error creating token request: %v\n", err)
-		w.WriteHeader(http.StatusInternalServerError)
+		tokenErrorPage(&w, http.StatusInternalServerError, "Internal failure. Failed to retrieve access token from GitHub. Please close this tab and try again later.")
 		return
 	}
 
@@ -503,14 +531,14 @@ func (h *HandlerContext) tokenHandler(w http.ResponseWriter, r *http.Request) {
 	response, err := h.client.Do(serverRequest)
 	if err != nil {
 		fmt.Printf("Request failed: %v\n", err)
-		w.WriteHeader(http.StatusInternalServerError)
+		tokenErrorPage(&w, http.StatusInternalServerError, "Internal failure. Failed to retrieve access token from GitHub. Please close this tab and try again later.")
 		return
 	}
 	defer response.Body.Close()
 
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		fmt.Printf("Got HTTP status %d when exchanging code for access token\n", response.StatusCode);
-		w.WriteHeader(response.StatusCode)
+		fmt.Printf("Got HTTP status %d when exchanging code for access token\n", response.StatusCode)
+		tokenErrorPage(&w, http.StatusInternalServerError, fmt.Sprintf("Internal failure. Got HTTP status %d when retrieving access token from GitHub. Please close this tab and try again later.", response.StatusCode))
 		return
 	}
 
@@ -518,7 +546,7 @@ func (h *HandlerContext) tokenHandler(w http.ResponseWriter, r *http.Request) {
 	err = json.NewDecoder(response.Body).Decode(&responseObj)
 	if err != nil {
 		fmt.Printf("Error decoding auth server response: %v\n", err)
-		w.WriteHeader(http.StatusInternalServerError)
+		tokenErrorPage(&w, http.StatusInternalServerError, "Internal failure. Failed to decode GitHub's access token response. Please close this tab and try again later.")
 		return
 	}
 
@@ -531,7 +559,7 @@ func (h *HandlerContext) tokenHandler(w http.ResponseWriter, r *http.Request) {
 	)
 	if err != nil {
 		fmt.Println("/token: Failed to create login session")
-		w.WriteHeader(http.StatusInternalServerError)
+		tokenErrorPage(&w, http.StatusInternalServerError, "Internal failure. Failed to create login session. Please close this tab and try again later.")
 		return
 	}
 	h.loginSessionData.AddSession(loginSession)
