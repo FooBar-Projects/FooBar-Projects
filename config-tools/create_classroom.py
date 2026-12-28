@@ -1596,11 +1596,22 @@ def populate_repository(
 def populate_repositories(
         organization_name: str,
         classroom_setup_token: str,
-        classroom_rsa_public_key: str) -> None:
+        classroom_rsa_public_key: str,
+        backend_trigger_url: str) -> None:
     all_input_data = copy.deepcopy(ALL_REPOSITORY_INPUT_DATA)
     all_input_data['backend-workflows'].additional_dynamic_text_file_data[
         'CLASSROOM_RSA_PUBLIC_KEY.der'
     ] = classroom_rsa_public_key
+
+    backend_conf = {
+        'gcloud': {
+            'endpoint': backend_trigger_url
+        },
+        'github-actions': 'enabled'
+    }
+    all_input_data['backend-workflows'].additional_dynamic_text_file_data[
+        'backend.json'
+    ] = json.dumps(backend_conf)
     for repository_name, input_data in all_input_data.items():
         console.log(f'Populating GitHub repository '
             f'"{organization_name}/{repository_name}"')
@@ -1687,9 +1698,410 @@ def exit_notes(organization_name: str) -> None:
     rprint()
     rprint(f'https://github.com/organizations/{organization_name}/settings/member_privileges')
 
+def is_command_installed(cmd):
+    return shutil.which(cmd) is not None
+
+ERROR_MESSAGE_GCLOUD_NOT_INSTALLED = 'Error: The FooBar Projects backend runs in a Google Cloud function under your own personal GCP account. Deploying it requires the gcloud CLI to be installed in your system PATH, but it isn\'t.'
+ERROR_MESSAGE_GCLOUD_NOT_AUTHENTICATED = 'Error: The FooBar Projects backend runs in a Google Cloud function under your own personal GCP account. Deploying it requires the gcloud CLI to be authenticated. Please login via `gcloud auth login`, then try again.'
+
+def validate_env() -> int:
+    if not is_command_installed("gcloud"):
+        rprint_wrapped(ERROR_MESSAGE_GCLOUD_NOT_INSTALLED)
+        rprint()
+        return 1
+
+    auth_result = subprocess.run(
+        ["gcloud", "config", "get-value", "account"],
+        capture_output=True,
+        text=True
+    )
+    output = auth_result.stdout
+    if output is None:
+        output = ''
+    output = output.strip()
+    
+    if output == '':
+        rprint_wrapped(ERROR_MESSAGE_GCLOUD_NOT_AUTHENTICATED)
+        rprint()
+    
+    return 0
+
+class GCloudProject:
+    name: str
+    projectId: str
+
+    def __init__(self, name: str, projectId: str) -> None:
+        self.name = name
+        self.projectId = projectId
+
+def prompt_project_selection(all_projects):
+    print('In which gcloud project would you like to deploy the backend cloud function?')
+    for i, project in enumerate(all_projects, start=1):
+        print(f'{i}: {project['name']} (id {project['projectId']})')
+
+    good_input = False
+    while not good_input:
+        selection_str = input(f'Input your selection (1-{len(all_projects)}): ')
+        
+        good_input = True
+        try:
+            selection = int(selection_str)
+        except ValueError:
+            good_input = False
+        
+        if good_input and (selection < 1 or selection > len(all_projects)):
+            good_input = False
+
+        if not good_input:
+            rprint_wrapped('Error: Invalid input. Please try again.')
+            rprint()
+
+    selected_project = all_projects[selection - 1]
+    return GCloudProject(
+        selected_project['name'],
+        selected_project['projectId']
+    )
+
+
+ERROR_MESSAGE_NO_GCLOUD_PROJECTS = 'Error: The FooBar Projects backend runs in a Google Cloud function deployed to a personal project within your own GCP account. Failed to find any active projects via `gcloud projects list`. Please create a project in your browser via the GCP web interface, then try again.'
+
+def select_gcloud_project():
+    try:
+        projects_result = subprocess.run(
+            ["gcloud", "projects", "list", "--format=json"],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            check=True
+        )
+    except subprocess.CalledProcessError as e:
+        return None
+        
+    output = projects_result.stdout
+    if output is None:
+        output = ''
+    output = output.strip()
+
+    if output == '':
+        rprint_wrapped(ERROR_MESSAGE_NO_GCLOUD_PROJECTS)
+        rprint()
+        return None
+
+    all_projects = json.loads(output)
+
+    err = False
+    try:
+        if len(all_projects) == 0:
+            err = True
+    except:
+        err = True
+
+    if err:
+        rprint_wrapped(ERROR_MESSAGE_NO_GCLOUD_PROJECTS)
+        rprint()
+        return None
+
+    return prompt_project_selection(all_projects)
+
+def get_n_cloud_functions(gcloud_project):
+    try:
+        functions_result = subprocess.run(
+            [
+                "gcloud",
+                "functions",
+                "list",
+                f"--project={gcloud_project.projectId}",
+                "--format=json"
+            ],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            check=True
+        )
+    except subprocess.CalledProcessError as e:
+        return 0
+
+    output = functions_result.stdout
+    if output is None:
+        return 0
+
+    output = output.strip()
+    if output == '':
+        return 0
+
+    all_functions = json.loads(output)
+    try:
+        return len(all_functions)
+    except:
+        return 0
+
+def get_enabled_services(gcloud_project):
+    try:
+        services_result = subprocess.run(
+            [
+                "gcloud",
+                "services",
+                "list",
+                f"--project={gcloud_project.projectId}",
+                "--format=json(config.name)"
+            ],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL
+        )
+    except subprocess.CalledProcessError as e:
+        return set()
+
+    output = services_result.stdout
+    if output is None:
+        return set()
+
+    output = output.strip()
+    if output == '':
+        return set()
+
+    all_services = json.loads(output)
+    res = set()
+    try:
+        return set([service['config']['name'] for service in all_services])
+    except:
+        return set()
+
+REQUIRED_SERVICES = [
+    'cloudfunctions.googleapis.com',
+    'cloudbuild.googleapis.com',
+    'artifactregistry.googleapis.com',
+    'run.googleapis.com',
+    'logging.googleapis.com',
+    'eventarc.googleapis.com',
+    'pubsub.googleapis.com'
+]
+
+
+def all_required_services_enabled(enabled_services):
+    for service in REQUIRED_SERVICES:
+        if service not in enabled_services:
+            return False
+    return True
+
+
+def enable_required_services(gcloud_project):
+    try:
+        enable_services_result = subprocess.run(
+            [
+                "gcloud",
+                "services",
+                "enable",
+                f"--project={gcloud_project.projectId}",
+            ] + REQUIRED_SERVICES,
+            capture_output=True,
+            text=True,
+            check=True,
+            stdin=subprocess.DEVNULL
+        )
+    except subprocess.CalledProcessError as e:
+        return 1
+
+    return 0
+        
+
+def prompt_yes_or_no(msg: str):
+    good_input = False
+    res = False
+    while not good_input:
+        selection = input(f'{msg} [Y/n]: ')
+        selection = selection.strip()
+        
+        good_input = True
+        if selection == '' or selection == 'y' or selection == 'Y':
+            res = True
+        elif selection == 'N' or selection == 'n':
+            res = False
+        else:
+            good_input = False
+
+        if not good_input:
+            rprint_wrapped('Error: Invalid input. Please try again.')
+            rprint()
+    
+    return res
+
+
+ENABLE_GCLOUD_SERVICES_PROMPT = 'One or more required gcloud services / APIs are not enabled. Enable them now?'
+ENABLING_GCLOUD_SERVICES_MESSAGE = 'Enabling gcloud services. Please wait...'
+FAILED_ENABLING_GCLOUD_SERVICES_MESSAGE = 'Failed to enable gcloud services. Please enable them manually via `gcloud services enable cloudfunctions.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com run.googleapis.com logging.googleapis.com eventarc.googleapis.com pubsub.googleapis.com`, then try again.'
+
+def verify_gcloud_config(gcloud_project):
+    # Check if any cloud functions already exist, in which case we can
+    # likely assume that necessary APIs + permissions are enabled
+    if get_n_cloud_functions(gcloud_project) > 0:
+        return 0
+
+    # Check enabled services
+    services = get_enabled_services(gcloud_project)
+    if all_required_services_enabled(services):
+        return 0
+
+    # Enable missing services
+    should_enable_services = prompt_yes_or_no(ENABLE_GCLOUD_SERVICES_PROMPT)
+    if not should_enable_services:
+        rprint_wrapped('Aborting...')
+        rprint()
+        return 1
+    
+    console.log(ENABLING_GCLOUD_SERVICES_MESSAGE)
+    err = enable_required_services(gcloud_project)
+    if err != 0:
+        rprint_wrapped(FAILED_ENABLING_GCLOUD_SERVICES_MESSAGE)
+        rprint()
+        return 1
+
+    return 0
+
+def create_gcloud_backend_env_vars_file(
+        organization_name,
+        handler_context,
+        env_vars_file_path):
+    env_vars = {
+        'ASSIGNMENT_CREATION_APP_ID':
+            handler_context.app_registration_responses[handler_context.ASSIGNMENT_CREATION_APP_ENDPOINT].client_id,
+        'ASSIGNMENT_CREATION_APP_INSTALLATION_ID':
+            handler_context.app_installation_responses[handler_context.ASSIGNMENT_CREATION_APP_ENDPOINT].installation_id,
+        'CLASSROOMS_APP_ID':
+            handler_context.app_registration_responses[handler_context.CLASSROOMS_APP_ENDPOINT].client_id,
+        'CLASSROOMS_APP_INSTALLATION_ID':
+            handler_context.app_installation_responses[handler_context.CLASSROOMS_APP_ENDPOINT].installation_id,
+        'CLASSROOMS_REPO': f'github.com/{organization_name}/classrooms.git',
+        'STUDENT_ASSIGNMENT_ORGANIZATION': organization_name,
+        'ASSIGNMENT_CREATION_APP_PRIVATE_KEY':
+            handler_context.app_registration_responses[
+                handler_context.ASSIGNMENT_CREATION_APP_ENDPOINT
+            ].private_key,
+        'CLASSROOMS_APP_PRIVATE_KEY':
+            handler_context.app_registration_responses[
+                handler_context.CLASSROOMS_APP_ENDPOINT
+            ].private_key,
+    }
+    with open(env_vars_file_path, 'w', encoding='utf-8') as f:
+        yaml.dump(env_vars, f, sort_keys=False)
+
+GCLOUD_BACKEND_RELATIVE_PATH = '../cloud-backends/gcloud'
+FAILED_GCLOUD_FUNCTIONS_DEPLOY_MESSAGE = 'Error: Failed to deploy gcloud function. Note that it can take a few minutes for newly enabled gcloud services to work properly. If new services were just enabled, please wait a moment before trying again.'
+ERROR_MESSAGE_FAILED_TO_GET_BACKEND_URL = 'Error: Failed to get gcloud function URL'
+RETRIEVING_GCLOUD_BACKEND_URL_MESSAGE = 'Retrieving gcloud function URL...'
+
+def deploy_gcloud_backend(organization_name, handler_context, gcloud_project):
+    pid = os.getpid()
+    env_vars_filename = f'env.{pid}.yaml'
+    env_vars_file_path = Path(GCLOUD_BACKEND_RELATIVE_PATH) /\
+        env_vars_filename
+    
+    console.log(f'Creating environment variable file for gcloud backend '
+        f'at {env_vars_file_path}')
+
+    create_gcloud_backend_env_vars_file(
+        organization_name,
+        handler_context,
+        env_vars_file_path
+    )
+
+    try:
+        backend_service_name = f'foobar-projects-{organization_name}'
+        console.log(f'Deploying gcloud function backend "{backend_service_name}" in gcloud project "{gcloud_project.name}" (id "{gcloud_project.projectId}"). This may take a few minutes...')
+        deploy_result = subprocess.run(
+            [
+                "gcloud",
+                "functions",
+                "deploy",
+                backend_service_name,
+                f"--project={gcloud_project.projectId}",
+                "--gen2",
+                "--runtime=go127",
+                "--region=us-west1",
+                "--entry-point=Backend",
+                "--trigger-http",
+                "--allow-unauthenticated", # TODO delete?
+                f"--env-vars-file={env_vars_filename}",
+                "--memory=2Gi",
+                "--cpu=1"
+            ],
+            cwd=GCLOUD_BACKEND_RELATIVE_PATH,
+            check=True,
+            stdin=subprocess.DEVNULL
+        )
+        
+        console.log(RETRIEVING_GCLOUD_BACKEND_URL_MESSAGE)
+        url_result = subprocess.run(
+            [
+                "gcloud",
+                "functions",
+                "describe",
+                f"foobar-projects-{organization_name}",
+                f"--project={gcloud_project.projectId}",
+                "--region=us-west1",
+                '--format=value(url)'
+            ],
+            cwd=GCLOUD_BACKEND_RELATIVE_PATH,
+            capture_output=True,
+            text=True,
+            check=True,
+            stdin=subprocess.DEVNULL
+        )
+
+        backend_trigger_url = url_result.stdout
+
+        if backend_trigger_url is None:
+            backend_trigger_url = ''
+        backend_trigger_url = backend_trigger_url.strip()
+        
+        if backend_trigger_url == '':
+            rprint_wrapped(ERROR_MESSAGE_FAILED_TO_GET_BACKEND_URL)
+            rprint()
+            return None
+    except subprocess.CalledProcessError as e:
+        rprint_wrapped(FAILED_GCLOUD_FUNCTIONS_DEPLOY_MESSAGE)
+        rprint()
+        rprint(f'Error message: {e}')
+        rprint()
+        return None
+    
+    return backend_trigger_url
+
+
+MISSING_GCLOUD_BACKEND_RELATIVE_PATH_MESSAGE = f'Error: Failed to locate directory {GCLOUD_BACKEND_RELATIVE_PATH}. Make sure you run this script from within the config-tools directory'
+
+def verify_relative_paths():
+    if not Path(GCLOUD_BACKEND_RELATIVE_PATH).is_dir():
+        rprint_wrapped(MISSING_GCLOUD_BACKEND_RELATIVE_PATH_MESSAGE)
+        rprint()
+        return 1
+
+    return 0
+
+
 def main() -> int:
     with open('create-classroom.conf', 'r') as f:
         config = yaml.safe_load(f)
+
+    # Ensure expected relative paths are available
+    err = verify_relative_paths()
+    if err != 0:
+        return 1
+
+    # Ensure gcloud CLI is installed and authenticated
+    err = validate_env()
+    if err != 0:
+        return err
+
+    # Ask user which gcloud project they want to deploy the backend to
+    gcloud_project = select_gcloud_project()
+    if gcloud_project is None:
+        return 1
+
+    # Verify gcloud config for function deployment before continuing.
+    err = verify_gcloud_config(gcloud_project)
+    if err != 0:
+        return 1
 
     console.clear()
     greet()
@@ -1747,10 +2159,21 @@ def main() -> int:
         classroom_rsa_private_key,
         cache_aes_key
     )
+    
+    # Deploy gcloud backend
+    backend_trigger_url = deploy_gcloud_backend(
+        organization_name,
+        handler_context,
+        gcloud_project
+    )
+    if backend_trigger_url is None:
+        return 1
+
     populate_repositories(
         organization_name,
         handler_context.classroom_setup_token,
-        classroom_rsa_public_key
+        classroom_rsa_public_key,
+        backend_trigger_url
     )
 
     console.clear()
