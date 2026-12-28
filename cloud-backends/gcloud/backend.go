@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"net"
 	"log"
 	"strconv"
 	"errors"
@@ -19,6 +20,7 @@ import (
 	"path/filepath"
 	"time"
 	git "github.com/go-git/go-git/v6"
+	gitPlumbing "github.com/go-git/go-git/v6/plumbing"
 	gitClient "github.com/go-git/go-git/v6/plumbing/client"
 	gitHttp "github.com/go-git/go-git/v6/plumbing/transport/http"
 	gitObject "github.com/go-git/go-git/v6/plumbing/object"
@@ -33,12 +35,13 @@ const maxRemoteGitOperationAttempts = 2
 type NoBody struct {}
 
 func fetch[TRequest any, TResponse any](
+		httpClient *http.Client,
 		url string,
 		method string,
 		headers map[string]string,
 		requestBody *TRequest,
 		responseBody *TResponse) (*int, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	var bodyReader io.Reader = nil
@@ -63,7 +66,7 @@ func fetch[TRequest any, TResponse any](
 		req.Header.Set(headerName, headerValue)
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		log.Printf("Error making request: %v\n", err)
 		return nil, err
@@ -84,6 +87,7 @@ func fetch[TRequest any, TResponse any](
 }
 
 func githubRestRequest[TRequest any, TResponse any](
+		httpClient *http.Client,
 		url string,
 		method string,
 		token *string,
@@ -102,7 +106,14 @@ func githubRestRequest[TRequest any, TResponse any](
 		allHeaders[headerName] = headerValue
 	}
 	
-	return fetch[TRequest, TResponse](url, method, allHeaders, requestBody, responseBody)
+	return fetch[TRequest, TResponse](
+		httpClient,
+		url,
+		method,
+		allHeaders,
+		requestBody,
+		responseBody,
+	)
 }
 
 func GenerateJWT(appId string, privateKeyPem[]byte) (*string, error) {
@@ -138,9 +149,11 @@ type IAT struct {
 type InstallationAccessTokenProvider struct {
 	iatMap map[string]IAT
 	mutex sync.RWMutex
+	httpClient *http.Client
 }
 
 func CreateIAT(
+		httpClient *http.Client,
 		appId string,
 		installationId string,
 		appPrivateKeyPem []byte,
@@ -173,6 +186,7 @@ func CreateIAT(
 	var createIATResponse CreateIATResponse
 	createIATResponseStatus, err :=
 		githubRestRequest[CreateIATRequest, CreateIATResponse](
+			httpClient,
 			fmt.Sprintf(
 				"https://api.github.com/app/installations/%s/access_tokens",
 				installationId,
@@ -223,6 +237,7 @@ func (p *InstallationAccessTokenProvider) IAT(
 	iat, exists := p.iatMap[key]
 	if !exists || now.After(iat.Expiration) {
 		iatPtr, err := CreateIAT(
+			p.httpClient,
 			appId,
 			installationId,
 			appPrivateKeyPem,
@@ -377,6 +392,7 @@ func acceptAssignment(
 	var getUserResponse GetUserResponse
 	getUserResponseStatus, err :=
 		githubRestRequest[NoBody, GetUserResponse](
+			ctx.HTTPClient,
 			"https://api.github.com/user",
 			"GET",
 			&userAccessToken,
@@ -391,15 +407,12 @@ func acceptAssignment(
 		return
 	}
 
-	if *getUserResponseStatus == 401 {
+	if *getUserResponseStatus != 200 {
 		(*w).Header().Set("Content-Type", "application/json; charset=utf-8")
 		(*w).WriteHeader(http.StatusUnauthorized)
 		json.NewEncoder(*w).Encode(AcceptAssignmentHTTPResult{
 			Status: "bad-auth",
 		})
-		return
-	} else if *getUserResponseStatus != 200 {
-		http.Error(*w, "Got unexpected status code when retrieving github user information", http.StatusInternalServerError)
 		return
 	}
 
@@ -1023,6 +1036,7 @@ func acceptAssignment(
 	repoFreshlyCreated := false
 	getRepositoryResponseStatus, err :=
 		githubRestRequest[NoBody, NoBody](
+			ctx.HTTPClient,
 			fmt.Sprintf(
 				"https://api.github.com/repos/%s/%s",
 				ctx.StudentAssignmentOrganization,
@@ -1050,6 +1064,7 @@ func acceptAssignment(
 		}
 		createRepoResponseStatus, err :=
 			githubRestRequest[CreateRepoRequest, NoBody](
+				ctx.HTTPClient,
 				fmt.Sprintf(
 					"https://api.github.com/orgs/%s/repos",
 					ctx.StudentAssignmentOrganization,
@@ -1100,6 +1115,7 @@ func acceptAssignment(
 		repo, err := git.PlainInit(
 			filepath.Join(workdir, studentAssignmentRepository),
 			false,
+			git.WithDefaultBranch(gitPlumbing.NewBranchReferenceName("main")),
 		)
 		if err != nil {
 			http.Error(*w, fmt.Sprintf("Failed to init local student git repo: %s", err), http.StatusInternalServerError)
@@ -1200,6 +1216,7 @@ func acceptAssignment(
 		// Check if student is already collaborator
 		getCollaboratorResponseStatus, err :=
 			githubRestRequest[NoBody, NoBody](
+				ctx.HTTPClient,
 				fmt.Sprintf(
 					"https://api.github.com/repos/%s/%s/collaborators/%s",
 					ctx.StudentAssignmentOrganization,
@@ -1244,6 +1261,7 @@ func acceptAssignment(
 			var getRepoVariableResponse GetRepoVariableResponse
 			getRepoVariableResponseStatus, err :=
 				githubRestRequest[NoBody, GetRepoVariableResponse](
+					ctx.HTTPClient,
 					fmt.Sprintf(
 						"https://api.github.com/repos/%s/%s/actions/variables/STUDENT_ID",
 						ctx.StudentAssignmentOrganization,
@@ -1278,6 +1296,7 @@ func acceptAssignment(
 			}
 			createRepoVariableResponseStatus, err :=
 				githubRestRequest[CreateRepoVariableRequest, NoBody](
+					ctx.HTTPClient,
 					fmt.Sprintf(
 						"https://api.github.com/repos/%s/%s/actions/variables",
 						ctx.StudentAssignmentOrganization,
@@ -1331,6 +1350,7 @@ func acceptAssignment(
 		}
 		addCollaboratorResponseStatus, err :=
 			githubRestRequest[AddCollaboratorRequest, NoBody](
+				ctx.HTTPClient,
 				fmt.Sprintf(
 					"https://api.github.com/repos/%s/%s/collaborators/%s",
 					ctx.StudentAssignmentOrganization,
@@ -1376,6 +1396,7 @@ func acceptAssignment(
 
 	if *matchingConfig.AcceptGeneratesRepositoryAccessToken {
 		repositoryIAT, err := CreateIAT(
+			ctx.HTTPClient,
 			ctx.AssignmentCreationAppId,
 			ctx.AssignmentCreationAppInstallationId,
 			ctx.AssignmentCreationAppPrivateKeyPem,
@@ -1405,10 +1426,6 @@ func acceptAssignment(
 	json.NewEncoder(*w).Encode(successResult)
 }
 
-var globalIATProvider InstallationAccessTokenProvider = InstallationAccessTokenProvider {
-	iatMap: make(map[string]IAT),
-}
-
 func CreateContext() Context {
 	classroomsUsername, exists := os.LookupEnv("CLASSROOMS_USERNAME")
 	if !exists {
@@ -1431,14 +1448,33 @@ func CreateContext() Context {
 		allowInsecureCORS = true
 	}
 
-	// Create custom client + transport with TLS timeout of 30s instead of
-	// 10s (GitHub's servers can be slow to complete the TLS handshake
-	// sometimes)
-	customTransport := http.DefaultTransport.(*http.Transport).Clone()
-	customTransport.TLSHandshakeTimeout = 30 * time.Second
+	// Create custom client + transport with carefully selected timeouts for
+	// raw TCP connection.
+	customTransport := &http.Transport{
+		// Timeouts for establishing raw TCP connection
+		DialContext: (&net.Dialer{
+			Timeout:   30 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+
+		// Timeout for TLS handshake (GitHub's servers are particularly slow
+		// here)
+		TLSHandshakeTimeout:   30 * time.Second,
+
+		// Timeout for initial response headers
+		ResponseHeaderTimeout: 30 * time.Second,
+
+		// Timeout for idle keep-alive connection
+		IdleConnTimeout:       90 * time.Second,
+	}
 
 	customClient := &http.Client{
 		Transport: customTransport,
+	}
+
+	iatProvider := InstallationAccessTokenProvider {
+		iatMap: make(map[string]IAT),
+		httpClient: customClient,
 	}
 
 	return Context {
@@ -1457,7 +1493,7 @@ func CreateContext() Context {
 		ClassroomsUsername: classroomsUsername,
 		AssignmentCreationUsername: assignmentCreationUsername,
 		StudentPlatformGitHostname: studentPlatformGitHostname,
-		iatProvider: &globalIATProvider,
+		iatProvider: &iatProvider,
 		AllowInsecureCORS: allowInsecureCORS,
 		HTTPClient: customClient,
 	}
