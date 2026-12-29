@@ -781,7 +781,7 @@ type gitHubUserInfo struct {
 func getGitHubUserInfo(userAccessToken string, client *http.Client) (*gitHubUserInfo, error) {
 	getUserInfoRequest, err := http.NewRequest(
 		"GET",
-		"https://github.com/user",
+		"https://api.github.com/user",
 		nil,
 	)
 	if err != nil {
