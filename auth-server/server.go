@@ -768,9 +768,9 @@ func (h *HandlerContext) accessTokenCORSPreflightHandler(w http.ResponseWriter, 
 	h.corsPreflightTerminator(w, r)
 }
 
-type githubUserInfoResponse struct {
-	username string `json:"login"`
-	id int64 `json:"id"`
+type GitHubUserInfoResponse struct {
+	Username string `json:"login"`
+	Id int64 `json:"id"`
 }
 
 type gitHubUserInfo struct {
@@ -807,7 +807,7 @@ func getGitHubUserInfo(userAccessToken string, client *http.Client) (*gitHubUser
 		return nil, errors.New(fmt.Sprintf("Got HTTP status %d when getting user GitHub info", response.StatusCode))
 	}
 
-	var responseObj githubUserInfoResponse
+	var responseObj GitHubUserInfoResponse
 	err = json.NewDecoder(response.Body).Decode(&responseObj)
 	if err != nil {
 		fmt.Printf("Error decoding GitHub user info response: %v\n", err)
@@ -816,8 +816,8 @@ func getGitHubUserInfo(userAccessToken string, client *http.Client) (*gitHubUser
 	
 	// Convert and return
 	return &gitHubUserInfo {
-		username: responseObj.username,
-		id: responseObj.id,
+		username: responseObj.Username,
+		id: responseObj.Id,
 	}, nil
 }
 
