@@ -73,7 +73,7 @@ async function authenticate() {
     return startSessionResponse;
 }
 
-async function acceptAssignment(accessToken, accessTokenOctokit, assignmentName, assignmentAcceptKey, cloudFunctionEndpoint) {
+async function acceptAssignment(accessToken, userJWT, accessTokenOctokit, assignmentName, assignmentAcceptKey, cloudFunctionEndpoint) {
     let failedAuth = 0;
     let succeeded = false;
     let acceptAssignmentResponse;
@@ -81,6 +81,7 @@ async function acceptAssignment(accessToken, accessTokenOctokit, assignmentName,
         resetProgress();
         let acceptAssignmentRequestInputs = {
             'user_access_token': accessToken,
+            'user_jwt': userJWT,
             'assignment_name': assignmentName
         };
         if (assignmentAcceptKey !== null) {
@@ -95,6 +96,7 @@ async function acceptAssignment(accessToken, accessTokenOctokit, assignmentName,
             return {
                 refreshedAccessToken: accessToken,
                 refreshedAccessTokenOctokit: accessTokenOctokit,
+                refreshedUserJWT: userJWT,
                 succeeded: false,
                 response: acceptAssignmentResponse.jsonBody
             };
@@ -105,6 +107,7 @@ async function acceptAssignment(accessToken, accessTokenOctokit, assignmentName,
             return {
                 refreshedAccessToken: accessToken,
                 refreshedAccessTokenOctokit: accessTokenOctokit,
+                refreshedUserJWT: userJWT,
                 succeeded: false,
                 response: acceptAssignmentResponse.jsonBody
             };
@@ -113,6 +116,7 @@ async function acceptAssignment(accessToken, accessTokenOctokit, assignmentName,
             return {
                 refreshedAccessToken: accessToken,
                 refreshedAccessTokenOctokit: accessTokenOctokit,
+                refreshedUserJWT: userJWT,
                 succeeded: false,
                 response: acceptAssignmentResponse.jsonBody
             };
@@ -125,6 +129,7 @@ async function acceptAssignment(accessToken, accessTokenOctokit, assignmentName,
                     accessTokenOctokit = new Octokit({
                         auth: accessToken
                     });
+                    userJWT = getAccessTokenResults.userJWT;
                 } else if (getAccessTokenResults.status === 'bad-auth') {
                     // Session or refresh token is expired. Redirect to GitHub
                     // OAuth login.
@@ -134,6 +139,7 @@ async function acceptAssignment(accessToken, accessTokenOctokit, assignmentName,
                         return {
                             refreshedAccessToken: accessToken,
                             refreshedAccessTokenOctokit: accessTokenOctokit,
+                            refreshedUserJWT: userJWT,
                             succeeded: false,
                             response: null
                         };
@@ -141,6 +147,7 @@ async function acceptAssignment(accessToken, accessTokenOctokit, assignmentName,
                     return { // Shouldn't happen (should've redirected away)
                         refreshedAccessToken: accessToken,
                         refreshedAccessTokenOctokit: accessTokenOctokit,
+                        refreshedUserJWT: userJWT,
                         succeeded: false,
                         response: null
                     };
@@ -151,15 +158,17 @@ async function acceptAssignment(accessToken, accessTokenOctokit, assignmentName,
                     return {
                         refreshedAccessToken: accessToken,
                         refreshedAccessTokenOctokit: accessTokenOctokit,
+                        refreshedUserJWT: userJWT,
                         succeeded: false,
                         response: null
                     };
                 }
             } else {
-                showError(`Failed to authenticate user with GitHub`);
+                showError(`Failed to authenticate user with backend`);
                 return {
                     refreshedAccessToken: accessToken,
                     refreshedAccessTokenOctokit: accessTokenOctokit,
+                    refreshedUserJWT: userJWT,
                     succeeded: false,
                     response: null
                 };
@@ -169,6 +178,7 @@ async function acceptAssignment(accessToken, accessTokenOctokit, assignmentName,
             return {
                 refreshedAccessToken: accessToken,
                 refreshedAccessTokenOctokit: accessTokenOctokit,
+                refreshedUserJWT: userJWT,
                 succeeded: false,
                 response: null
             };
@@ -177,6 +187,7 @@ async function acceptAssignment(accessToken, accessTokenOctokit, assignmentName,
             return {
                 refreshedAccessToken: accessToken,
                 refreshedAccessTokenOctokit: accessTokenOctokit,
+                refreshedUserJWT: userJWT,
                 succeeded: false,
                 response: null
             };
@@ -188,6 +199,7 @@ async function acceptAssignment(accessToken, accessTokenOctokit, assignmentName,
     return {
         refreshedAccessToken: accessToken,
         refreshedAccessTokenOctokit: accessTokenOctokit,
+        refreshedUserJWT: userJWT,
         succeeded: succeeded,
         response: acceptAssignmentResponse.jsonBody
     };
@@ -211,10 +223,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     
     // Get access token
     const getAccessTokenResults = await util.getAccessToken();
-    let accessToken;
+    let accessToken; // TODO remove once user JWT is fully incorporated?
+    let userJWT;
     let accessTokenOctokit;
     if (getAccessTokenResults.status == 'success') {
         accessToken = getAccessTokenResults.accessToken;
+        userJWT = getAccessTokenResults.userJWT;
         accessTokenOctokit = new Octokit({
             auth: accessToken
         });
@@ -257,6 +271,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // Dispatch backend workflow to accept assignment.
     const acceptResults = await acceptAssignment(
         accessToken,
+        userJWT,
         accessTokenOctokit,
         assignmentName,
         assignmentAcceptKey,
@@ -265,6 +280,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     accessToken = acceptResults.refreshedAccessToken;
     accessTokenOctokit = acceptResults.refreshedAccessTokenOctokit;
+    userJWT = acceptResults.refreshedUserJWT;
 
     if (!acceptResults.succeeded) {
         return;

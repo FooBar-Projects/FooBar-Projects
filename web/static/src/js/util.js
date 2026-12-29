@@ -518,12 +518,14 @@ export async function getAccessToken() {
         // Unauthorized. Refresh failed. Auth flow will need to be redone.
         return {
             accessToken: null,
+            userJWT: null,
             status: 'bad-auth'
         };
     } else if (!getAccessTokenResponse.ok) {
         // Unexpected error
         return {
             accessToken: null,
+            userJWT: null,
             status: 'error'
         };
     }
@@ -533,6 +535,7 @@ export async function getAccessToken() {
 
     return {
         accessToken: getAccessTokenResponseJson['access_token'],
+        userJWT: getAccessTokenResponseJson['user_jwt'],
         status: 'success'
     };
 }
