@@ -350,15 +350,19 @@ type HandlerContext struct {
 	authorizingSessionData SessionData[*AuthorizingSession]
 	loginSessionData SessionData[*LoginSession]
 	sharedJWT SharedJWT
+	userJWTPrivateKey *rsa.PrivateKey
+	authServerExternalHostname string
 }
 
 func NewHandlerContext(
 		githubClientId string,
 		githubClientSecret string,
 		githubClientPrivateKey *rsa.PrivateKey,
+		userJWTPrivateKey *rsa.PrivateKey,
 		githubOAuthRedirectURI string,
 		webFrontendRootDomain string,
-		sslEnabled bool) HandlerContext {
+		sslEnabled bool,
+		authServerExternalHostname string) HandlerContext {
 	_, webFrontendRootDomainWithoutProtocol, found := strings.Cut(webFrontendRootDomain, "://")
 	if !found {
 		webFrontendRootDomainWithoutProtocol = webFrontendRootDomain
@@ -387,6 +391,8 @@ func NewHandlerContext(
 			privateKey: githubClientPrivateKey,
 			clientId: githubClientId,
 		},
+		userJWTPrivateKey: userJWTPrivateKey,
+		authServerExternalHostname: authServerExternalHostname,
 	}
 }
 
@@ -750,6 +756,7 @@ func (h *HandlerContext) startSessionHandler(w http.ResponseWriter, r *http.Requ
 
 type AccessTokenResponse struct {
 	AccessToken string `json:"access_token"`
+	UserJWT string `json:"user_jwt"`
 }
 
 func (h *HandlerContext) accessTokenCORS(w http.ResponseWriter, r *http.Request) {
@@ -759,6 +766,84 @@ func (h *HandlerContext) accessTokenCORS(w http.ResponseWriter, r *http.Request)
 func (h *HandlerContext) accessTokenCORSPreflightHandler(w http.ResponseWriter, r *http.Request) {
 	h.accessTokenCORS(w, r)
 	h.corsPreflightTerminator(w, r)
+}
+
+type githubUserInfoResponse struct {
+	username string `json:"login"`
+	id int64 `json:"id"`
+}
+
+type gitHubUserInfo struct {
+	username string
+	id int64
+}
+
+func getGitHubUserInfo(userAccessToken string, client *http.Client) (*gitHubUserInfo, error) {
+	getUserInfoRequest, err := http.NewRequest(
+		"GET",
+		"https://github.com/user",
+		nil,
+	)
+	if err != nil {
+		fmt.Printf("Error creating GitHub user info request: %v\n", err)
+		return nil, err
+	}
+
+	getUserInfoRequest.Header.Set("Accept", "application/vnd.github+json")
+	getUserInfoRequest.Header.Set("Authorization", fmt.Sprintf("Bearer %s", userAccessToken))
+
+	response, err := client.Do(getUserInfoRequest)
+	if err != nil {
+		fmt.Printf("Get GitHub user info request failed: %v\n", err)
+		return nil, err
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode == http.StatusUnauthorized {
+		fmt.Printf("Got 401 HTTP status when getting user GitHub info\n");
+		return nil, errors.New("Got 401 HTTP status when getting user GitHub info")
+	} else if response.StatusCode < 200 || response.StatusCode >= 300 {
+		fmt.Printf("Got HTTP status %d when getting user GitHub info\n", response.StatusCode);
+		return nil, errors.New(fmt.Sprintf("Got HTTP status %d when getting user GitHub info", response.StatusCode))
+	}
+
+	var responseObj githubUserInfoResponse
+	err = json.NewDecoder(response.Body).Decode(&responseObj)
+	if err != nil {
+		fmt.Printf("Error decoding GitHub user info response: %v\n", err)
+		return nil, err
+	}
+	
+	// Convert and return
+	return &gitHubUserInfo {
+		username: responseObj.username,
+		id: responseObj.id,
+	}, nil
+}
+
+type UserJWTClaims struct {
+	jwt.RegisteredClaims
+	GitHubUsername string
+}
+
+func generateAndSignUserJWT(userInfo *gitHubUserInfo, userJWTPrivateKey *rsa.PrivateKey, issuer string) (*string, error) {
+	issuedAt := time.Now().Add(-1 * time.Minute)
+	expiresAt := time.Now().Add(8 * time.Hour)
+	claims := UserJWTClaims{
+		ExpiresAt: jwt.NewNumericDate(expiresAt),
+		IssuedAt: jwt.NewNumericDate(issuedAt),
+		Issuer: issuer,
+		Subject: strconv.FormatInt(userInfo.id, 10),
+		GitHubUsername: userInfo.username,
+	}
+
+	token := jwt.NewWithClaims(jwt.GetSigningMethod("RS256"), claims)
+
+	tokenString, err := token.SignedString(userJWTPrivateKey)
+	if err != nil {
+		return nil, err
+	}
+	return &tokenString, nil
 }
 
 // /access-token endpoint (client provides session cookie and retrieves
@@ -860,9 +945,28 @@ func (h *HandlerContext) accessTokenHandler(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
-	// Access token refreshed (or wasn't expired). Send access token
+	// Access token refreshed (or wasn't expired). Retrieve user's GitHub
+	// username and ID.
+	userInfo, err := getGitHubUserInfo(session.AccessToken, h.client)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+
+	// Generate and sign user JWT
+	userJWT, err := generateAndSignUserJWT(userInfo, h.userJWTPrivateKey, h.authServerExternalHostname)
+	if err != nil {
+		fmt.Println("/access-token: Failed to generate and sign user JWT")
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+
+	// Send response TODO remove user access token from payload after cloud
+	// backend and web frontend
+	// are updated to use user JWT instead
 	payload := AccessTokenResponse{
 		AccessToken: session.AccessToken,
+		UserJWT: *userJWT,
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -1229,6 +1333,7 @@ func main() {
 	githubAuthClientId := os.Getenv("FOOBAR_PROJECTS_GITHUB_AUTH_CLIENT_ID")
 	githubAuthClientSecret := os.Getenv("FOOBAR_PROJECTS_GITHUB_AUTH_CLIENT_SECRET")
 	githubAuthClientPrivateKey := os.Getenv("FOOBAR_PROJECTS_GITHUB_AUTH_CLIENT_PRIVATE_KEY")
+	userJWTPrivateKey := os.Getenv("FOOBAR_PROJECTS_AUTH_SERVER_USER_JWT_PRIVATE_KEY")
 	githubOAuthRedirectURI := os.Getenv("FOOBAR_PROJECTS_GITHUB_OAUTH_REDIRECT_URI")
 	webFrontendRootDomain := os.Getenv("FOOBAR_PROJECTS_WEB_FRONTEND_ROOT_DOMAIN")
 	networkInterface := os.Getenv("FOOBAR_PROJECTS_AUTH_SERVER_INTERFACE")
@@ -1237,6 +1342,7 @@ func main() {
 	sslKeyPath := os.Getenv("FOOBAR_PROJECTS_AUTH_SSL_KEY_PATH")
 	disableSSLString := os.Getenv("FOOBAR_PROJECTS_AUTH_DISABLE_SSL")
 	sslCertUpdateIntervalMinutesString := os.Getenv("FOOBAR_PROJECTS_AUTH_SSL_CERT_UPDATE_INTERVAL_MINUTES")
+	authServerExternalHostname := os.Getenv("FOOBAR_PROJECTS_AUTH_SERVER_EXTERNAL_HOSTNAME")
 
 	if githubAuthClientId == "" {
 		log.Fatal("FOOBAR_PROJECTS_GITHUB_AUTH_CLIENT_ID is not set or is empty")
@@ -1250,9 +1356,18 @@ func main() {
 		log.Fatal("FOOBAR_PROJECTS_GITHUB_AUTH_CLIENT_PRIVATE_KEY is not set or is empty")
 	}
 
+	if authServerExternalHostname == "" {
+		log.Fatal("FOOBAR_PROJECTS_AUTH_SERVER_EXTERNAL_HOSTNAME is not set or is empty")
+	}
+
 	jwtSignKey, err := jwt.ParseRSAPrivateKeyFromPEM([]byte(githubAuthClientPrivateKey))
 	if err != nil {
 		log.Fatal("Failed to parse auth client private key")
+	}
+
+	userJWTSignKey, err := jwt.ParseRSAPrivateKeyFromPEM([]byte(userJWTPrivateKey))
+	if err != nil {
+		log.Fatal("Failed to parse user JWT private key")
 	}
 
 	if githubOAuthRedirectURI == "" {
@@ -1342,9 +1457,11 @@ func main() {
 		githubAuthClientId,
 		githubAuthClientSecret,
 		jwtSignKey,
+		userJWTSignKey,
 		githubOAuthRedirectURI,
 		webFrontendRootDomain,
 		sslEnabled,
+		authServerExternalHostname,
 	)
 	go handlerContext.PurgeExpiredSessionsLoop()
 
