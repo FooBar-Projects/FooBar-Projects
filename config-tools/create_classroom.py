@@ -1698,7 +1698,7 @@ def exit_notes(organization_name: str) -> None:
     rprint()
     rprint(f'https://github.com/organizations/{organization_name}/settings/member_privileges')
 
-def is_command_installed(cmd):
+def is_command_installed(cmd: str) -> bool:
     return shutil.which(cmd) is not None
 
 ERROR_MESSAGE_GCLOUD_NOT_INSTALLED = 'Error: The FooBar Projects backend runs in a Google Cloud function under your own personal GCP account. Deploying it requires the gcloud CLI to be installed in your system PATH, but it isn\'t.'
@@ -1734,10 +1734,10 @@ class GCloudProject:
         self.name = name
         self.projectId = projectId
 
-def prompt_project_selection(all_projects):
+def prompt_project_selection(all_projects: list[GCloudProject]) -> GCloudProject:
     print('In which gcloud project would you like to deploy the backend cloud function?')
     for i, project in enumerate(all_projects, start=1):
-        print(f'{i}: {project['name']} (id {project['projectId']})')
+        print(f'{i}: {project.name} (id {project.projectId})')
 
     good_input = False
     while not good_input:
@@ -1756,16 +1756,12 @@ def prompt_project_selection(all_projects):
             rprint_wrapped('Error: Invalid input. Please try again.')
             rprint()
 
-    selected_project = all_projects[selection - 1]
-    return GCloudProject(
-        selected_project['name'],
-        selected_project['projectId']
-    )
+    return all_projects[selection - 1]
 
 
 ERROR_MESSAGE_NO_GCLOUD_PROJECTS = 'Error: The FooBar Projects backend runs in a Google Cloud function deployed to a personal project within your own GCP account. Failed to find any active projects via `gcloud projects list`. Please create a project in your browser via the GCP web interface, then try again.'
 
-def select_gcloud_project():
+def select_gcloud_project() -> GCloudProject | None:
     try:
         projects_result = subprocess.run(
             ["gcloud", "projects", "list", "--format=json"],
@@ -1801,9 +1797,13 @@ def select_gcloud_project():
         rprint()
         return None
 
-    return prompt_project_selection(all_projects)
+    all_stripped_projects = [
+        GCloudProject(p['name'], p['projectId']) for p in all_projects
+    ]
 
-def get_n_cloud_functions(gcloud_project):
+    return prompt_project_selection(all_stripped_projects)
+
+def get_n_cloud_functions(gcloud_project: GCloudProject) -> int:
     try:
         functions_result = subprocess.run(
             [
@@ -1835,7 +1835,7 @@ def get_n_cloud_functions(gcloud_project):
     except:
         return 0
 
-def get_enabled_services(gcloud_project):
+def get_enabled_services(gcloud_project: GCloudProject) -> set[str]:
     try:
         services_result = subprocess.run(
             [
@@ -1861,7 +1861,6 @@ def get_enabled_services(gcloud_project):
         return set()
 
     all_services = json.loads(output)
-    res = set()
     try:
         return set([service['config']['name'] for service in all_services])
     except:
@@ -1878,14 +1877,14 @@ REQUIRED_SERVICES = [
 ]
 
 
-def all_required_services_enabled(enabled_services):
+def all_required_services_enabled(enabled_services: set[str]) -> bool:
     for service in REQUIRED_SERVICES:
         if service not in enabled_services:
             return False
     return True
 
 
-def enable_required_services(gcloud_project):
+def enable_required_services(gcloud_project: GCloudProject) -> int:
     try:
         enable_services_result = subprocess.run(
             [
@@ -1905,7 +1904,7 @@ def enable_required_services(gcloud_project):
     return 0
         
 
-def prompt_yes_or_no(msg: str):
+def prompt_yes_or_no(msg: str) -> bool:
     good_input = False
     res = False
     while not good_input:
@@ -1931,7 +1930,7 @@ ENABLE_GCLOUD_SERVICES_PROMPT = 'One or more required gcloud services / APIs are
 ENABLING_GCLOUD_SERVICES_MESSAGE = 'Enabling gcloud services. Please wait...'
 FAILED_ENABLING_GCLOUD_SERVICES_MESSAGE = 'Failed to enable gcloud services. Please enable them manually via `gcloud services enable cloudfunctions.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com run.googleapis.com logging.googleapis.com eventarc.googleapis.com pubsub.googleapis.com`, then try again.'
 
-def verify_gcloud_config(gcloud_project):
+def verify_gcloud_config(gcloud_project: GCloudProject) -> int:
     # Check if any cloud functions already exist, in which case we can
     # likely assume that necessary APIs + permissions are enabled
     if get_n_cloud_functions(gcloud_project) > 0:
@@ -1959,9 +1958,9 @@ def verify_gcloud_config(gcloud_project):
     return 0
 
 def create_gcloud_backend_env_vars_file(
-        organization_name,
-        handler_context,
-        env_vars_file_path):
+        organization_name: str,
+        handler_context: HandlerContext,
+        env_vars_file_path: Path) -> None:
     env_vars = {
         'ASSIGNMENT_CREATION_APP_ID':
             handler_context.app_registration_responses[handler_context.ASSIGNMENT_CREATION_APP_ENDPOINT].client_id,
@@ -1990,7 +1989,10 @@ FAILED_GCLOUD_FUNCTIONS_DEPLOY_MESSAGE = 'Error: Failed to deploy gcloud functio
 ERROR_MESSAGE_FAILED_TO_GET_BACKEND_URL = 'Error: Failed to get gcloud function URL'
 RETRIEVING_GCLOUD_BACKEND_URL_MESSAGE = 'Retrieving gcloud function URL...'
 
-def deploy_gcloud_backend(organization_name, handler_context, gcloud_project):
+def deploy_gcloud_backend(
+        organization_name: str,
+        handler_context: HandlerContext,
+        gcloud_project: GCloudProject) -> str | None:
     pid = os.getpid()
     env_vars_filename = f'env.{pid}.yaml'
     env_vars_file_path = Path(GCLOUD_BACKEND_RELATIVE_PATH) /\
@@ -2070,7 +2072,7 @@ def deploy_gcloud_backend(organization_name, handler_context, gcloud_project):
 
 MISSING_GCLOUD_BACKEND_RELATIVE_PATH_MESSAGE = f'Error: Failed to locate directory {GCLOUD_BACKEND_RELATIVE_PATH}. Make sure you run this script from within the config-tools directory'
 
-def verify_relative_paths():
+def verify_relative_paths() -> int:
     if not Path(GCLOUD_BACKEND_RELATIVE_PATH).is_dir():
         rprint_wrapped(MISSING_GCLOUD_BACKEND_RELATIVE_PATH_MESSAGE)
         rprint()
