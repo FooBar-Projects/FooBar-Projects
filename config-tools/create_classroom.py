@@ -18,6 +18,7 @@ import threading
 import os
 import secrets
 from base64 import b64encode
+from urllib.parse import urlsplit
 
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives import serialization
@@ -1957,6 +1958,7 @@ def verify_gcloud_config(gcloud_project: GCloudProject) -> int:
 
     return 0
 
+
 def create_gcloud_backend_env_vars_file(
         organization_name: str,
         handler_context: HandlerContext,
@@ -1980,6 +1982,8 @@ def create_gcloud_backend_env_vars_file(
             handler_context.app_registration_responses[
                 handler_context.CLASSROOMS_APP_ENDPOINT
             ].private_key,
+        'AUTH_SERVER_EXTERNAL_HOSTNAME': urlsplit(handler_context.config['auth_server']).hostname,
+        'USER_JWT_PUBLIC_KEY': handler_context.config['user_jwt_public_key']
     }
     with open(env_vars_file_path, 'w', encoding='utf-8') as f:
         yaml.dump(env_vars, f, sort_keys=False)
@@ -2013,15 +2017,14 @@ def deploy_gcloud_backend(
         deploy_result = subprocess.run(
             [
                 "gcloud",
-                "functions",
+                "run",
                 "deploy",
                 backend_service_name,
                 f"--project={gcloud_project.projectId}",
-                "--gen2",
-                "--runtime=go127",
+                "--source=.",
+                "--function=Backend",
+                "--base-image=go127",
                 "--region=us-west1",
-                "--entry-point=Backend",
-                "--trigger-http",
                 "--allow-unauthenticated", # TODO delete?
                 f"--env-vars-file={env_vars_filename}",
                 "--memory=2Gi",
@@ -2036,12 +2039,13 @@ def deploy_gcloud_backend(
         url_result = subprocess.run(
             [
                 "gcloud",
-                "functions",
+                "run",
+                "services",
                 "describe",
-                f"foobar-projects-{organization_name}",
+                backend_service_name,
                 f"--project={gcloud_project.projectId}",
                 "--region=us-west1",
-                '--format=value(url)'
+                "'--format=value(status.url)'"
             ],
             cwd=GCLOUD_BACKEND_RELATIVE_PATH,
             capture_output=True,
