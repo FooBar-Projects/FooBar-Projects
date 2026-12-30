@@ -2025,7 +2025,7 @@ def deploy_gcloud_backend(
                 "--function=Backend",
                 "--base-image=go127",
                 "--region=us-west1",
-                "--allow-unauthenticated", # TODO delete?
+                "--allow-unauthenticated",
                 f"--env-vars-file={env_vars_filename}",
                 "--memory=2Gi",
                 "--cpu=1"
