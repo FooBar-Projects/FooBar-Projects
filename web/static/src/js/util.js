@@ -504,14 +504,18 @@ export async function dispatchWorkflowViaIssue(organizationName, workflowEventNa
     return zip;
 }
 
-export async function getAccessToken() {
+export async function getAccessToken(organizationName) {
     // Request access token using HTTP-only session token cookie
     const authServerURL = getAuthServerURL();
+    const payload = {
+        'github_organization': organizationName
+    };
     const getAccessTokenResponse = await fetch(
         `${authServerURL}/access-token`,
         {
             method: 'POST',
-            credentials: 'include'
+            credentials: 'include',
+            body: JSON.stringify(payload)
         }
     );
     if (getAccessTokenResponse.status == 401) {

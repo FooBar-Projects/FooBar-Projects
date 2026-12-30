@@ -826,14 +826,15 @@ type UserJWTClaims struct {
 	GitHubUsername string
 }
 
-func generateAndSignUserJWT(userInfo *gitHubUserInfo, userJWTPrivateKey *rsa.PrivateKey, issuer string) (*string, error) {
+func generateAndSignUserJWT(userInfo *gitHubUserInfo, userJWTPrivateKey *rsa.PrivateKey, issuer string, audience string) (*string, error) {
 	issuedAt := time.Now().Add(-1 * time.Minute)
-	expiresAt := time.Now().Add(8 * time.Hour)
+	expiresAt := time.Now().Add(15 * time.Minute)
 	claims := UserJWTClaims{
 		ExpiresAt: jwt.NewNumericDate(expiresAt),
 		IssuedAt: jwt.NewNumericDate(issuedAt),
 		Issuer: issuer,
 		Subject: strconv.FormatInt(userInfo.id, 10),
+		Audience: jwt.ClaimStrings{audience},
 		GitHubUsername: userInfo.username,
 	}
 
@@ -846,11 +847,33 @@ func generateAndSignUserJWT(userInfo *gitHubUserInfo, userJWTPrivateKey *rsa.Pri
 	return &tokenString, nil
 }
 
+type AccessTokenRequestBody struct {
+	GitHubOrganization string `json:"github_organization"`
+}
+
 // /access-token endpoint (client provides session cookie and retrieves
 // the access token associated with their session, refreshed if appropriate).
 func (h *HandlerContext) accessTokenHandler(w http.ResponseWriter, r *http.Request) {
 	// CORS headers
 	h.accessTokenCORS(w, r)
+
+	// Get target GitHub organization (identifies backend owner; Audience for
+	// user JWT)
+	contentType := r.Header.Get("Content-Type")
+	if contentType != "application/json" {
+		fmt.Printf("/access-token expected Content-Type to be \"application/json\", but got \"%s\"\n", contentType)
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+
+	// Get deep_link_redirect from request body
+	var requestBody AccessTokenRequestBody
+	err := json.NewDecoder(r.Body).Decode(&requestBody)
+	if err != nil {
+		fmt.Println("/access-token failed to parse post body")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		return
+	}
 
 	// Get session token cookie
 	loginSessionTokenCookie, err := r.Cookie("session_token")
@@ -954,7 +977,7 @@ func (h *HandlerContext) accessTokenHandler(w http.ResponseWriter, r *http.Reque
 	}
 
 	// Generate and sign user JWT
-	userJWT, err := generateAndSignUserJWT(userInfo, h.userJWTPrivateKey, h.authServerExternalHostname)
+	userJWT, err := generateAndSignUserJWT(userInfo, h.userJWTPrivateKey, h.authServerExternalHostname, requestBody.GitHubOrganization)
 	if err != nil {
 		fmt.Println("/access-token: Failed to generate and sign user JWT")
 		w.WriteHeader(http.StatusInternalServerError)

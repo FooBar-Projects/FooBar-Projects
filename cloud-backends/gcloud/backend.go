@@ -362,7 +362,7 @@ type UserJWTClaims struct {
 	GitHubUsername string
 }
 
-func verifyJWTAndExtractClaims(tokenString string, publicKeyPEM []byte, expectedIssuer string) (*UserJWTClaims, error) {
+func verifyJWTAndExtractClaims(tokenString string, publicKeyPEM []byte, expectedIssuer string, expectedAudience string) (*UserJWTClaims, error) {
 	publicKey, err := jwt.ParseRSAPublicKeyFromPEM(publicKeyPEM)
 	if err != nil {
 		return nil, err
@@ -387,6 +387,24 @@ func verifyJWTAndExtractClaims(tokenString string, publicKeyPEM []byte, expected
 
 	if !token.Valid {
 		return nil, fmt.Errorf("invalid token")
+	}
+
+	// Check audience (case-insensitive: GitHub organization name matches
+	// student assignment organization for this backend instance)
+	aud, err := claims.GetAudience()
+	if err != nil {
+		return nil, err
+	}
+	foundAudience := false
+	for _, a := range aud {
+		if strings.EqualFold(a, expectedAudience) {
+			foundAudience = true
+			break
+		}
+	}
+
+	if !foundAudience {
+		return nil, fmt.Errorf("token verification failed: invalid audience")
 	}
 
 	return claims, nil
@@ -424,7 +442,7 @@ func acceptAssignment(
 
 	// Verify user JWT signature and extract claims (including GitHub username
 	// and user ID)
-	userJWTClaims, err := verifyJWTAndExtractClaims(userJWT, ctx.UserJWTPublicKeyPEM, ctx.AuthServerExternalHostname)
+	userJWTClaims, err := verifyJWTAndExtractClaims(userJWT, ctx.UserJWTPublicKeyPEM, ctx.AuthServerExternalHostname, ctx.StudentAssignmentOrganization)
 	if err != nil {
 		(*w).Header().Set("Content-Type", "application/json; charset=utf-8")
 		(*w).WriteHeader(http.StatusUnauthorized)

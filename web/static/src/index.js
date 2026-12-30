@@ -170,7 +170,7 @@ async function acceptAssignment(organizationName, accessToken, accessTokenOctoki
         } else if (statusObj.status == 'bad-auth') {
             failedAuth++;
             if (failedAuth < 2) {
-                const getAccessTokenResults = await util.getAccessToken();
+                const getAccessTokenResults = await util.getAccessToken(organizationName);
                 if (getAccessTokenResults.status == 'success') {
                     accessToken = getAccessTokenResults.accessToken;
                     accessTokenOctokit = new Octokit({
@@ -260,7 +260,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     
     // Get access token
-    const getAccessTokenResults = await util.getAccessToken();
+    const getAccessTokenResults = await util.getAccessToken(organizationName);
     let accessToken;
     let accessTokenOctokit;
     if (getAccessTokenResults.status == 'success') {

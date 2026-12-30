@@ -73,7 +73,7 @@ async function authenticate() {
     return startSessionResponse;
 }
 
-async function acceptAssignment(accessToken, userJWT, accessTokenOctokit, assignmentName, assignmentAcceptKey, cloudFunctionEndpoint) {
+async function acceptAssignment(accessToken, userJWT, accessTokenOctokit, organizationName, assignmentName, assignmentAcceptKey, cloudFunctionEndpoint) {
     let failedAuth = 0;
     let succeeded = false;
     let acceptAssignmentResponse;
@@ -122,7 +122,7 @@ async function acceptAssignment(accessToken, userJWT, accessTokenOctokit, assign
         } else if (acceptAssignmentResponse.jsonBody['status'] == 'bad-auth') {
             failedAuth++;
             if (failedAuth < 2) {
-                const getAccessTokenResults = await util.getAccessToken();
+                const getAccessTokenResults = await util.getAccessToken(organizationName);
                 if (getAccessTokenResults.status === 'success') {
                     accessToken = getAccessTokenResults.accessToken;
                     accessTokenOctokit = new Octokit({
@@ -221,8 +221,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     
     // Get access token
-    const getAccessTokenResults = await util.getAccessToken();
-    let accessToken; // TODO remove once user JWT is fully incorporated?
+    const getAccessTokenResults = await util.getAccessToken(organizationName);
+    let accessToken;
     let userJWT;
     let accessTokenOctokit;
     if (getAccessTokenResults.status == 'success') {
@@ -272,6 +272,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         accessToken,
         userJWT,
         accessTokenOctokit,
+        organizationName,
         assignmentName,
         assignmentAcceptKey,
         cloudFunctionEndpoint
