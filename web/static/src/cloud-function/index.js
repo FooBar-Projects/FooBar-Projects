@@ -80,7 +80,6 @@ async function acceptAssignment(accessToken, userJWT, accessTokenOctokit, assign
     while (failedAuth < 2 && !succeeded) {
         resetProgress();
         let acceptAssignmentRequestInputs = {
-            'user_access_token': accessToken,
             'user_jwt': userJWT,
             'assignment_name': assignmentName
         };

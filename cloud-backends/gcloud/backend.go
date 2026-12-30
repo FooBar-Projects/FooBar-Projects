@@ -269,6 +269,8 @@ type Context struct {
 	AssignmentCreationUsername string
 	AllowInsecureCORS bool
 	HTTPClient *http.Client
+	AuthServerExternalHostname string
+	UserJWTPublicKeyPEM []byte
 }
 
 func (c *Context) AssignmentCreationAppIAT() (*string, error) {
@@ -355,6 +357,42 @@ var weekdayNums map[string]int = map[string]int {
 	"saturday": 6,
 }
 
+type UserJWTClaims struct {
+	jwt.RegisteredClaims
+	GitHubUsername string
+}
+
+func verifyJWTAndExtractClaims(tokenString string, publicKeyPEM []byte, expectedIssuer string) (*UserJWTClaims, error) {
+	publicKey, err := jwt.ParseRSAPublicKeyFromPEM(publicKeyPEM)
+	if err != nil {
+		return nil, err
+	}
+
+	claims := &UserJWTClaims{}
+
+	token, err := jwt.ParseWithClaims(
+		tokenString,
+		claims,
+		func(t *jwt.Token) (any, error) {
+			return publicKey, nil
+		},
+		jwt.WithValidMethods([]string{jwt.SigningMethodRS256.Alg()}),
+		jwt.WithExpirationRequired(),
+		jwt.WithLeeway(30*time.Second),
+		jwt.WithIssuer(expectedIssuer),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("token verification failed: %w", err)
+	}
+
+	if !token.Valid {
+		return nil, fmt.Errorf("invalid token")
+	}
+
+	return claims, nil
+}
+
+
 func acceptAssignment(
 		w *http.ResponseWriter,
 		r *http.Request,
@@ -368,7 +406,7 @@ func acceptAssignment(
 	}
 
 	type acceptAssignmentClientRequestBody struct {
-		UserAccessToken string `json:"user_access_token"`
+		UserJWT string `json:"user_jwt"`
 		AssignmentName string `json:"assignment_name"`
 		AssignmentAcceptKey string `json:"assignment_accept_key"`
 	}
@@ -380,34 +418,14 @@ func acceptAssignment(
 	}
 	defer r.Body.Close()
 
-	userAccessToken := requestBody.UserAccessToken
+	userJWT := requestBody.UserJWT
 	assignmentName := requestBody.AssignmentName
 	assignmentAcceptKey := requestBody.AssignmentAcceptKey
 
-	// Get user's GitHub username
-	type GetUserResponse struct {
-		Login string `json:"login"`
-		Id int `json:"id"`
-	}
-	var getUserResponse GetUserResponse
-	getUserResponseStatus, err :=
-		githubRestRequest[NoBody, GetUserResponse](
-			ctx.HTTPClient,
-			"https://api.github.com/user",
-			"GET",
-			&userAccessToken,
-			nil,
-			nil,
-			&getUserResponse,
-		)
-	
+	// Verify user JWT signature and extract claims (including GitHub username
+	// and user ID)
+	userJWTClaims, err := verifyJWTAndExtractClaims(userJWT, ctx.UserJWTPublicKeyPEM, ctx.AuthServerExternalHostname)
 	if err != nil {
-		log.Println(err)
-		http.Error(*w, "Failed to get GitHub user information", http.StatusInternalServerError)
-		return
-	}
-
-	if *getUserResponseStatus != 200 {
 		(*w).Header().Set("Content-Type", "application/json; charset=utf-8")
 		(*w).WriteHeader(http.StatusUnauthorized)
 		json.NewEncoder(*w).Encode(AcceptAssignmentHTTPResult{
@@ -416,8 +434,8 @@ func acceptAssignment(
 		return
 	}
 
-	studentUsername := getUserResponse.Login
-	authenticatedStudentId := strconv.Itoa(getUserResponse.Id)
+	studentUsername := userJWTClaims.GitHubUsername
+	authenticatedStudentId := userJWTClaims.Subject
 	
 	studentAssignmentRepository := fmt.Sprintf("%s-%s", assignmentName, studentUsername)
 
@@ -1224,7 +1242,7 @@ func acceptAssignment(
 					studentUsername,
 				),
 				"GET",
-				&userAccessToken,
+				assignmentCreationAppIAT,
 				nil,
 				nil,
 				nil,
@@ -1448,6 +1466,16 @@ func CreateContext() Context {
 		allowInsecureCORS = true
 	}
 
+	authServerExternalHostname, exists := os.LookupEnv("AUTH_SERVER_EXTERNAL_HOSTNAME")
+	if !exists {
+		log.Fatal("Missing AUTH_SERVER_EXTERNAL_HOSTNAME environment variable")
+	}
+
+	userJWTPublicKeyPEM, exists := os.LookupEnv("USER_JWT_PUBLIC_KEY")
+	if !exists {
+		log.Fatal("Missing USER_JWT_PUBLIC_KEY environment variable")
+	}
+
 	// Create custom client + transport with carefully selected timeouts for
 	// raw TCP connection.
 	customTransport := &http.Transport{
@@ -1496,6 +1524,8 @@ func CreateContext() Context {
 		iatProvider: &iatProvider,
 		AllowInsecureCORS: allowInsecureCORS,
 		HTTPClient: customClient,
+		AuthServerExternalHostname: authServerExternalHostname,
+		UserJWTPublicKeyPEM: []byte(userJWTPublicKeyPEM),
 	}
 }
 
